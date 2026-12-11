@@ -1,0 +1,49 @@
+# Python environments and caches
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Local environment files
+.env
+.env.*
+!.env.example
+
+# Credentials, private keys, and local Google configuration
+*.key
+*.pem
+*.p12
+*.pfx
+*.json.secret
+config/*.json
+config/google_service_account*.json
+config/google_sheets_config*.json
+!config/google_service_account.json.template
+!config/google_sheets_config.example.json
+
+# User data and generated output
+data/
+database/
+output/
+outputs/
+logs/
+*.log
+*.zip
+
+# Retired LEGAVOX modules and local research artifacts
+analysis/
+api/
+backups/
+engine/
+outreach/
+research/
+scripts/
+temp/
+
+# Local editor and operating-system files
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
