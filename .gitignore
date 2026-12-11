@@ -3,8 +3,13 @@ __pycache__/
 *.py[cod]
 *$py.class
 .venv/
+.venv*/
 venv/
 env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
 
 # Local environment files
 .env
@@ -17,6 +22,9 @@ env/
 *.p12
 *.pfx
 *.json.secret
+*credentials*.json
+*service-account*.json
+*service_account*.json
 config/*.json
 config/google_service_account*.json
 config/google_sheets_config*.json
@@ -31,6 +39,9 @@ outputs/
 logs/
 *.log
 *.zip
+*.db
+*.sqlite
+*.sqlite3
 
 # Retired LEGAVOX modules and local research artifacts
 analysis/

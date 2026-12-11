@@ -74,4 +74,4 @@ The tests use Python's standard `unittest` framework. Dependencies are listed in
 
 ## License
 
-LOXORA source code is released under the MIT License. Third-party dependencies retain their own licenses; current direct dependencies use Apache-2.0 and BSD-3-Clause licenses. OpenStreetMap data is separately licensed under ODbL 1.0.
+LOXORA source code is released under the MIT License. Third-party dependencies retain their own licenses; the current direct dependencies use Apache-2.0. OpenStreetMap data is separately licensed under ODbL 1.0.
