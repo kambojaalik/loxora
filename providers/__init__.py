@@ -1,11 +1,12 @@
-"""LOXORA Providers — pluggable business discovery backends."""
+"""LOXORA discovery providers and provider metadata."""
 
-from providers.overpass_provider import discover_overpass
-from providers.csv_import import discover_csv
+from providers.base import ProviderError, get_available_providers
+from providers.csv_import import CSVProvider, discover_csv
+from providers.overpass_provider import OverpassProvider, discover_overpass
 
-PROVIDERS = {
-    "overpass": discover_overpass,
-    "csv": discover_csv,
-}
+PROVIDERS = {"csv": CSVProvider, "overpass": OverpassProvider}
 
-__all__ = ["PROVIDERS", "discover_overpass", "discover_csv"]
+__all__ = [
+    "CSVProvider", "OverpassProvider", "ProviderError", "PROVIDERS",
+    "discover_csv", "discover_overpass", "get_available_providers",
+]

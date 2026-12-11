@@ -1,150 +1,211 @@
-"""LOXORA run registry — one manifest per completed city run.
-
-Each run lives in data/runs/run-<uuid>/ with a manifest.json recording:
-run_id, city, category, date/time, provider, discovered count,
-unique count, export status, and the exact files the run owns.
-Safe deletion uses only that owned-file list.
-"""
+"""Local city-run registry with path-confined, previewable deletion."""
 
 import json
+import os
+import re
+import tempfile
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-PROCESSED = ROOT / "data" / "processed"
-RAW_DIR = ROOT / "data" / "raw"
+_RUN_ID_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", re.I)
+_OWNED_FILENAMES = ("unique_businesses.json", "manifest.json")
 
 
 def runs_dir(root=None):
-    base = Path(root) if root else ROOT
-    return base / "data" / "runs"
+    return (Path(root) if root else ROOT) / "data" / "runs"
 
 
 def _normalize(run_id):
     rid = str(run_id or "").strip()
-    if rid.startswith("run-"):
+    if rid.lower().startswith("run-"):
         rid = rid[4:]
-    return rid
+    if not _RUN_ID_PATTERN.fullmatch(rid):
+        return ""
+    try:
+        return str(uuid.UUID(rid))
+    except ValueError:
+        return ""
+
+
+def run_dir(run_id, root=None):
+    normalized = _normalize(run_id)
+    if not normalized:
+        return None
+    return runs_dir(root) / f"run-{normalized}"
 
 
 def manifest_path(run_id, root=None):
-    return runs_dir(root) / f"run-{_normalize(run_id)}" / "manifest.json"
+    directory = run_dir(run_id, root)
+    return directory / "manifest.json" if directory else None
+
+
+def _safe_run_directory(directory, root=None):
+    if directory is None or directory.is_symlink():
+        return False
+    base = Path(root) if root else ROOT
+    data_path = base / "data"
+    root_path = data_path / "runs"
+    try:
+        base_resolved = base.resolve(strict=False)
+        expected_data = base_resolved / "data"
+        expected_root = expected_data / "runs"
+        if data_path.resolve(strict=False) != expected_data:
+            return False
+        if root_path.resolve(strict=False) != expected_root:
+            return False
+        resolved_root = expected_root
+        resolved_dir = directory.resolve(strict=False)
+        return resolved_dir.parent == resolved_root and resolved_dir.name == directory.name
+    except (OSError, RuntimeError):
+        return False
 
 
 def get_run_manifest(run_id, root=None):
-    """Return the manifest dict for a run, or None if not found."""
-    path = manifest_path(run_id, root)
-    if not path.exists():
+    """Return a valid run manifest or None; invalid IDs never form paths."""
+    directory = run_dir(run_id, root)
+    if not _safe_run_directory(directory, root):
+        return None
+    path = directory / "manifest.json"
+    if path.is_symlink() or not path.is_file():
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else None
-    except Exception:
+    except (OSError, UnicodeError, json.JSONDecodeError):
         return None
+    if not isinstance(data, dict) or _normalize(data.get("run_id")) != directory.name[4:]:
+        return None
+    return data
 
 
 def load_run(run_id, root=None):
-    """Like get_run_manifest but returns {} when missing (compat helper)."""
+    """Compatibility helper returning an empty mapping when absent."""
     return get_run_manifest(run_id, root) or {}
 
 
 def list_runs(root=None):
-    """Every run manifest, newest first."""
+    """Return valid manifests newest first; ignore links and malformed files."""
     base = runs_dir(root)
-    if not base.exists():
+    if not base.is_dir() or base.is_symlink():
         return []
-    manifests = []
-    for path in sorted(base.glob("run-*/manifest.json"),
-                       key=lambda p: p.stat().st_mtime, reverse=True):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                manifests.append(data)
-        except Exception:
+    entries = []
+    for directory in base.glob("run-*"):
+        if not _safe_run_directory(directory, root):
             continue
-    return manifests
+        manifest = get_run_manifest(directory.name[4:], root)
+        if manifest:
+            try:
+                entries.append((directory.stat().st_mtime, manifest))
+            except OSError:
+                continue
+    return [manifest for _, manifest in sorted(entries, key=lambda pair: pair[0], reverse=True)]
 
 
 def mark_owned_files(manifest, root=None):
-    """Relative (posix) paths of files this run exclusively owns."""
-    base = Path(root) if root else ROOT
-    run_id = _normalize(manifest.get("run_id", ""))
-    owned = []
+    """Return only canonical files the app itself creates for this run.
 
-    def add(rel):
-        rel = str(rel).replace("\\", "/")
-        if rel and rel not in owned:
-            owned.append(rel)
+    Never trust paths stored inside a manifest: an edited/corrupt manifest
+    must not redirect deletion to another run, config, or a path outside LOXORA.
+    """
+    run_id = _normalize(manifest.get("run_id", "")) if isinstance(manifest, dict) else ""
+    if not run_id:
+        return []
+    prefix = f"data/runs/run-{run_id}/"
+    return [prefix + name for name in _OWNED_FILENAMES]
 
-    run_rel = f"data/runs/run-{run_id}"
-    add(f"{run_rel}/manifest.json")
-    add(f"{run_rel}/unique_businesses.json")
 
-    for key in ("raw_file", "input_csv"):
-        raw = manifest.get(key, "") or ""
-        if raw:
-            p = Path(raw)
-            try:
-                add(str(p.resolve().relative_to(base)).replace("\\", "/"))
-            except Exception:
-                add(f"data/raw/{p.name}")
-
-    for entry in manifest.get("files", []) or []:
-        add(entry)
-
-    return owned
+def write_json_atomic(path, data):
+    """Write JSON by replacing a temp file in the same directory."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as target:
+            json.dump(data, target, indent=2, ensure_ascii=False)
+            target.write("\n")
+            target.flush()
+            os.fsync(target.fileno())
+        os.replace(temp_name, path)
+    except Exception:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
 
 
 def create_run_manifest(run_id, city, category, provider, date,
                         discovered, unique, export_status="pending", root=None):
-    """Create (or update) a run manifest. Returns the manifest dict."""
-    base = Path(root) if root else ROOT
-    path = manifest_path(run_id, base)
-    path.parent.mkdir(parents=True, exist_ok=True)
-
-    existing = {}
-    if path.exists():
-        try:
-            existing = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(existing, dict):
-                existing = {}
-        except Exception:
-            existing = {}
-
-    manifest = dict(existing)
-    manifest.update({
-        "run_id": _normalize(run_id),
-        "city": city,
-        "category": category,
-        "provider": provider,
-        "date": date,
-        "started_at": date,
-        "discovered_raw": discovered,
-        "unique_records": unique,
-        "export_status": export_status,
-    })
-    manifest["files"] = mark_owned_files(manifest, base)
-    path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+    """Create or update metadata for one UUID-addressed run."""
+    normalized = _normalize(run_id)
+    if not normalized:
+        raise ValueError("run_id must be a UUID")
+    directory = run_dir(normalized, root)
+    if not _safe_run_directory(directory, root):
+        raise ValueError("run directory is unsafe")
+    directory.mkdir(parents=True, exist_ok=True)
+    manifest = {
+        "run_id": normalized,
+        "city": str(city),
+        "category": str(category),
+        "provider": str(provider),
+        "date": str(date),
+        "started_at": str(date),
+        "status": "completed",
+        "discovered_raw": int(discovered),
+        "unique_records": int(unique),
+        "export_status": str(export_status),
+        "files": mark_owned_files({"run_id": normalized}, root),
+    }
+    write_json_atomic(directory / "manifest.json", manifest)
     return manifest
 
 
 def delete_run(run_id, root=None):
-    """Build a deletion preview plan for a run.
-
-    Returns (manifest, plan) where plan items are
-    (filename, filepath_str, size_bytes, "present"/"missing").
-    Returns (None, []) if the run does not exist. Removes nothing.
-    """
-    base = Path(root) if root else ROOT
-    manifest = get_run_manifest(run_id, base)
+    """Build a preview for the current run's two app-owned JSON files."""
+    manifest = get_run_manifest(run_id, root)
     if manifest is None:
         return None, []
-
+    directory = run_dir(run_id, root)
     plan = []
-    for rel in mark_owned_files(manifest, base):
-        target = base / rel
-        if target.exists():
-            size = target.stat().st_size
-            plan.append((rel, str(target), size, "present"))
+    for rel in mark_owned_files(manifest, root):
+        target = Path(root or ROOT) / Path(rel)
+        if target.is_symlink():
+            plan.append((rel, str(target), 0, "unsafe-link"))
+        elif target.is_file():
+            plan.append((rel, str(target), target.stat().st_size, "present"))
         else:
             plan.append((rel, str(target), 0, "missing"))
     return manifest, plan
+
+
+def delete_run_files(run_id, root=None):
+    """Delete only whitelisted files within the selected, non-linked run dir."""
+    manifest = get_run_manifest(run_id, root)
+    directory = run_dir(run_id, root)
+    if manifest is None or not _safe_run_directory(directory, root):
+        return {"deleted": 0, "skipped": 0, "manifest_removed": 0}
+
+    result = {"deleted": 0, "skipped": 0, "manifest_removed": 0}
+    for filename in _OWNED_FILENAMES:
+        target = directory / filename
+        if target.is_symlink():
+            result["skipped"] += 1
+            continue
+        if not target.exists():
+            continue
+        try:
+            if not target.is_file() or target.resolve().parent != directory.resolve():
+                result["skipped"] += 1
+                continue
+            target.unlink()
+            result["deleted"] += 1
+            if filename == "manifest.json":
+                result["manifest_removed"] = 1
+        except OSError:
+            result["skipped"] += 1
+    try:
+        directory.rmdir()
+    except OSError:
+        pass
+    return result

@@ -4,8 +4,5 @@
     "control": "CONTROL",
     "all_businesses": "ALL BUSINESSES"
   },
-  "credentials_file": "config/google_service_account.json",
-  "scopes": [
-    "https://www.googleapis.com/auth/spreadsheets"
-  ]
+  "credentials_file": "config/google_service_account.json"
 }

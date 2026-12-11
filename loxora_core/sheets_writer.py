@@ -34,8 +34,11 @@ def _load_config(root):
         print("See README setup. Copy config/google_sheets_config.example.json and add your own spreadsheet ID.")
         return None
     try:
-        return json.loads(cfg_path.read_text(encoding="utf-8"))
-    except Exception as error:
+        config = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if not isinstance(config, dict):
+            raise ValueError("configuration must be a JSON object")
+        return config
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as error:
         print(f"ERROR reading Sheets config: {error}")
         return None
 
@@ -59,8 +62,11 @@ def _load_credentials(root, config):
         print("Sync will run in simulation mode (no API calls).")
         return None
     try:
-        scopes = (config or {}).get("scopes", DEFAULT_SCOPES)
-        return Credentials.from_service_account_file(str(creds_path), scopes=scopes)
+        # Keep the grant limited to the single scope needed to edit the
+        # spreadsheet explicitly shared with this service account.
+        return Credentials.from_service_account_file(
+            str(creds_path), scopes=DEFAULT_SCOPES
+        )
     except Exception as error:
         print(f"Error loading credentials: {error}")
         return None
@@ -128,12 +134,19 @@ def _build_rows(businesses, run_id, updated):
 
 
 def _write_tab(service, spreadsheet_id, tab_name, values):
-    """Overwrite a tab from A1 with the given values (header is row 1)."""
-    if values:
-        service.spreadsheets().values().update(
-            spreadsheetId=spreadsheet_id, range=f"'{tab_name}'!A1",
-            valueInputOption="RAW", body={"values": values},
-        ).execute()
+    """Replace a tab's cell values from A1, including stale trailing rows."""
+    tab_name = str(tab_name or "").strip()
+    if not tab_name or any(ord(char) < 32 for char in tab_name):
+        raise ValueError("Google Sheets tab names must be non-empty and contain no control characters")
+    escaped_name = tab_name.replace("'", "''")
+    range_name = f"'{escaped_name}'!A:Z"
+    service.spreadsheets().values().clear(
+        spreadsheetId=spreadsheet_id, range=range_name, body={}
+    ).execute()
+    service.spreadsheets().values().update(
+        spreadsheetId=spreadsheet_id, range=f"'{escaped_name}'!A1",
+        valueInputOption="RAW", body={"values": values},
+    ).execute()
     return True
 
 
@@ -158,6 +171,12 @@ def sync_to_google_sheets(businesses, run_id, root):
     tabs = config.get("tabs", {}) or {}
     businesses_tab = tabs.get("all_businesses", "ALL BUSINESSES")
     control_tab = tabs.get("control", "CONTROL")
+    if not isinstance(businesses_tab, str) or not isinstance(control_tab, str):
+        print("ERROR: tabs.all_businesses and tabs.control must be text values.")
+        return False
+    if businesses_tab.strip().casefold() == control_tab.strip().casefold():
+        print("ERROR: the business and control tabs must have different names.")
+        return False
     manifest = _load_manifest(root, run_id)
     updated = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     try:

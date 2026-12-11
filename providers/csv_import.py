@@ -1,109 +1,77 @@
-"""CSV import provider for LOXORA.
-
-Imports businesses from a user-supplied CSV file you own or have authorization to use.
-Required columns: name, category, address, phone
-Optional: website, latitude, longitude
-
-Provider: csv
-License: User-owned data (varies)
-Attribution: User-determined
-"""
+"""Import CSV records the user owns or is authorized to use."""
 
 import csv
+from pathlib import Path
+
+from providers.base import BaseProvider, ProviderError
 
 
-class CSVProvider:
-    """CSV file import provider."""
-
+class CSVProvider(BaseProvider):
     name = "csv_import"
     attribution = "User-determined"
-    license = "User-owned data"
-    rate_limit = "None (local file)"
+    license = "User-owned data (terms vary by source)"
+    rate_limit = "None; reads a local file"
     terms_url = ""
 
-    # Map CSV column names (lowercase, flexible variants) to canonical fields
     COLUMN_MAP = {
-        "name": ["name", "business_name", "business", "title", "Name"],
-        "category": ["category", "Business Category", "type"],
-        "address": ["address", "Address", "complete_address", "location"],
-        "phone": ["phone", "Phone", "contact_number", "telephone", "mobile"],
-        "website": ["website", "Website", "url", "site"],
-        "latitude": ["latitude", "Latitude", "lat"],
-        "longitude": ["longitude", "Longitude", "lng", "lon"],
+        "name": ("name", "business_name", "business", "title"),
+        "category": ("category", "business category", "type"),
+        "address": ("address", "complete_address", "location"),
+        "phone": ("phone", "contact_number", "telephone", "mobile"),
+        "website": ("website", "url", "site"),
+        "latitude": ("latitude", "lat"),
+        "longitude": ("longitude", "lng", "lon"),
     }
 
-    def _get_first_present(self, row, candidates):
-        """Get the first non-empty value from candidates (case-insensitive)."""
+    @staticmethod
+    def _value(row, candidates):
+        lookup = {str(key).strip().casefold(): value for key, value in row.items()
+                  if key is not None}
         for candidate in candidates:
-            # Exact match
-            if candidate in row:
-                val = row[candidate] or ""
-                return str(val).strip()
-            # Case-insensitive match
-            for key in row:
-                if key.lower() == candidate.lower():
-                    val = row[key] or ""
-                    return str(val).strip()
+            value = lookup.get(candidate.casefold())
+            if value is not None and str(value).strip():
+                return str(value).strip()
         return ""
 
-    def discover(self, csv_path, category=None, city=""):
-        """Import businesses from a CSV file.
+    def discover(self, city, category, *, csv_path=None):
+        if not csv_path:
+            raise ProviderError("CSV import requires --csv FILE.")
+        path = Path(csv_path).expanduser()
+        if not path.is_file():
+            raise ProviderError(f"CSV file not found: {path}")
 
-        Args:
-            csv_path: Path to the .csv file
-            category: Default category if not in CSV
-            city: Default city if not in CSV
-
-        Returns:
-            List of business record dicts.
-        """
         businesses = []
-
-        with open(csv_path, "r", encoding="utf-8-sig", newline="") as f:
-            reader = csv.DictReader(f)
-
-            for row in reader:
-                name = self._get_first_present(row, self.COLUMN_MAP["name"])
-                if not name:
-                    continue
-
-                biz_category = self._get_first_present(row, self.COLUMN_MAP["category"])
-                if not biz_category and category:
-                    biz_category = category
-
-                address = self._get_first_present(row, self.COLUMN_MAP["address"])
-                phone = self._get_first_present(row, self.COLUMN_MAP["phone"])
-                website = self._get_first_present(row, self.COLUMN_MAP["website"])
-                lat = self._get_first_present(row, self.COLUMN_MAP["latitude"])
-                lng = self._get_first_present(row, self.COLUMN_MAP["longitude"])
-
-                business = {
-                    "name": name,
-                    "category": biz_category,
-                    "address": address,
-                    "phone": phone,
-                    "website": website,
-                    "latitude": lat,
-                    "longitude": lng,
-                    "provider": self.name,
-                    "provider_id": "",  # CSV rows have no stable ID
-                }
-
-                businesses.append(business)
-
+        try:
+            with path.open("r", encoding="utf-8-sig", newline="") as source:
+                reader = csv.DictReader(source)
+                if not reader.fieldnames:
+                    raise ProviderError("CSV is empty or has no header row.")
+                name_headers = {h.strip().casefold() for h in reader.fieldnames if h}
+                if not name_headers.intersection(self.COLUMN_MAP["name"]):
+                    raise ProviderError(
+                        "CSV needs a name column (name, business_name, business, or title)."
+                    )
+                for row in reader:
+                    name = self._value(row, self.COLUMN_MAP["name"])
+                    if not name:
+                        continue
+                    businesses.append({
+                        "name": name,
+                        "category": self._value(row, self.COLUMN_MAP["category"]) or category,
+                        "address": self._value(row, self.COLUMN_MAP["address"]),
+                        "city": city,
+                        "phone": self._value(row, self.COLUMN_MAP["phone"]),
+                        "website": self._value(row, self.COLUMN_MAP["website"]),
+                        "latitude": self._value(row, self.COLUMN_MAP["latitude"]),
+                        "longitude": self._value(row, self.COLUMN_MAP["longitude"]),
+                        "provider": self.name,
+                        "provider_id": "",
+                    })
+        except (OSError, UnicodeError, csv.Error) as error:
+            raise ProviderError(f"Could not read CSV '{path}': {error}") from error
         return businesses
 
 
 def discover_csv(csv_path, category=None, city=""):
-    """Convenience function: import businesses from a CSV file.
-
-    Args:
-        csv_path: Path to the .csv file
-        category: Default category if not in CSV
-        city: Default city if not in CSV
-
-    Returns:
-        List of business record dicts.
-    """
-    provider = CSVProvider()
-    return provider.discover(csv_path, category, city)
+    """Compatibility helper for callers using the original CSV function."""
+    return CSVProvider().discover(city, category or "", csv_path=csv_path)

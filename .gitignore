@@ -22,9 +22,15 @@ env/
 *.p12
 *.pfx
 *.json.secret
+*.secret
+*.token
+*.tokens
+*token*.txt
 *credentials*.json
 *service-account*.json
 *service_account*.json
+credentials/
+secrets/
 config/*.json
 config/google_service_account*.json
 config/google_sheets_config*.json
